@@ -102,6 +102,28 @@ DEF_STAT(  ICACHE_UNIQUE_HIT_LINES               , COUNT , NO_RATIO  )
 
 DEF_STAT(  ICACHE_OVERTAKE_FDIP                  , COUNT , NO_RATIO  )
 
+// FDIP_L1I_FORCE_HIT_ENABLE: real icache insertions/evictions broken down by what caused them, and
+// force-hit mechanism activity. Always computed (not gated behind the flag) so a run with the flag
+// off can be diffed against one with it on.
+DEF_STAT(  ICACHE_INSERT_DEMAND                  , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_INSERT_FDIP_DEMAND             , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_INSERT_IPRF                    , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_INSERT_UOCPRF                  , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_INSERT_FDIP_ONPATH             , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_INSERT_FDIP_OFFPATH            , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_INSERT_FDIP_ALT                , COUNT , NO_RATIO  )
+
+DEF_STAT(  ICACHE_EVICT_DEMAND                   , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_EVICT_FDIP_DEMAND              , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_EVICT_IPRF                     , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_EVICT_UOCPRF                   , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_EVICT_FDIP_ONPATH              , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_EVICT_FDIP_OFFPATH             , COUNT , NO_RATIO  )
+DEF_STAT(  ICACHE_EVICT_FDIP_ALT                 , COUNT , NO_RATIO  )
+
+DEF_STAT(  ICACHE_FORCE_HIT                      , COUNT , NO_RATIO  ) // ft_arbitration consumed a force-hit bit
+DEF_STAT(  ICACHE_FORCE_HIT_MARKED               , COUNT , NO_RATIO  ) // a pure-FDIP fill skipped insert and marked its FT
+
 // FT Serving stats
 DEF_STAT(FT_UOP_CACHE_HIT_ON_PATH, DIST, NO_RATIO)
 DEF_STAT(FT_UOP_CACHE_MISS_ICACHE_HIT_ON_PATH, COUNT, NO_RATIO)

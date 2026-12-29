@@ -609,6 +609,16 @@ void assert_ft_after_recovery(uns8 proc_id, Op* op, Addr recovery_fetch_addr) {
   ASSERT(proc_id, op->eom);
 }
 
+bool ft_consume_icache_force_hit(FT* ft) {
+  ASSERT(0, ft);
+  return ft->consume_icache_force_hit();
+}
+
+void ft_mark_icache_force_hit_if_valid(FT* ft, uint64_t ft_id) {
+  if (ft && ft->get_ft_info().dynamic_info.FT_id == ft_id)
+    ft->set_icache_force_hit();
+}
+
 /* retire and flush, free all ops in a FT when last op is freed */
 void ft_free_op(Op* op) {
   ASSERT(0, op->parent_FT);

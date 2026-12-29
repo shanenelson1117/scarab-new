@@ -29,6 +29,8 @@
 #ifndef __MEM_REQ_H__
 #define __MEM_REQ_H__
 
+#include <stdint.h>
+
 #include "globals/enum.h"
 
 #include "libs/list_lib.h"
@@ -37,6 +39,10 @@
 /* Forward Declarations */
 
 struct Mshr_struct;
+
+/* Matches the C-visible `typedef struct FT FT;` forward declaration in ft.h -- lets a
+   Mem_Req hold an opaque FT* (FDIP_L1I_FORCE_HIT_ENABLE) without pulling in ft.h. */
+typedef struct FT FT;
 
 /**************************************************************************************/
 /* Types */
@@ -227,6 +233,14 @@ struct Mem_Req_struct {
   Counter dram_core_service_cycles_at_start; /* "Virtual clock" timestamp */
   uns fdip_pref_off_path;         /*set if the mem_req is requested by FDIP on the actual wrong path prediction*/
   Counter cyc_hit_by_demand_load; /*set if the mem_req (requested by FDIP) is hit by a demand load*/
+
+  /* FDIP_L1I_FORCE_HIT_ENABLE: the FT this FDIP prefetch was issued for, so icache_fill_line can set
+     the force-hit bit on exactly that FT (never one found by matching address) once it's known the
+     line completed with no demand ever merged onto it. NULL if this request was never an FDIP
+     prefetch. fdip_ft_id is the FT_id sampled when fdip_ft was recorded, since FTs are pool-recycled
+     and fdip_ft may outlive the FT it pointed to -- the id guards against marking an unrelated FT. */
+  FT* fdip_ft;
+  uint64_t fdip_ft_id;
 };
 
 /**************************************************************************************/

@@ -154,6 +154,8 @@ void init_icache_stage(uns8 proc_id, const char* name) {
 
   /* initialize the cache structure */
   init_cache(&ic->icache, "ICACHE", ICACHE_SIZE, ICACHE_ASSOC, ICACHE_LINE_SIZE, 0, REPL_TRUE_LRU);
+  init_cache(&ic->icache_fill_type, "ICACHE FILL TYPE", ICACHE_SIZE, ICACHE_ASSOC, ICACHE_LINE_SIZE,
+             sizeof(Icache_Fill_Category), REPL_TRUE_LRU);
   ic->ports = (Ports*)malloc(sizeof(Ports) * ICACHE_BANKS);
   for (uns ii = 0; ii < ICACHE_BANKS; ii++) {
     char name[MAX_STR_LENGTH + 1];
@@ -506,7 +508,16 @@ FT_Arbitration_Result ft_arbitration() {
 
     // look up icache if uop miss (inlcuding when uop cache disabled) or if requested
     if (!ft_in_uop_cache || ALWAYS_LOOKUP_ICACHE) {
-      ic->line = lookup_icache();
+      /* FDIP_L1I_FORCE_HIT_ENABLE: this FT's line was FDIP-prefetched and never actually inserted
+         (icache_fill_line skipped it since no demand ever merged onto the prefetch) -- treat it as a
+         hit without touching the real cache, exactly once, instead of looking it up for real. */
+      if (FDIP_L1I_FORCE_HIT_ENABLE && ft_consume_icache_force_hit(ft)) {
+        ic->line = (Inst_Info**)INIT_CACHE_DATA_VALUE;
+        ic->line_addr = ic->fetch_addr & ~(Addr)(ICACHE_LINE_SIZE - 1);
+        STAT_EVENT(ic->proc_id, ICACHE_FORCE_HIT);
+      } else {
+        ic->line = lookup_icache();
+      }
       ic->lookups_per_cycle_count++;
       ASSERT(ic->proc_id, ic->lookups_per_cycle_count <= ICACHE_READ_PORTS);
       /* Demand looks up first each cycle, and no more often than a bank has ports. */
@@ -1060,6 +1071,59 @@ static inline void icache_demote_victim(Addr fill_addr) {
 }
 
 /**************************************************************************************/
+/* icache_fill_category: classifies a fill by the request's provenance -- computed for every real
+   insert so ICACHE_INSERT_*/ICACHE_EVICT_* stats show what FDIP_L1I_FORCE_HIT_ENABLE changes. */
+
+static Icache_Fill_Category icache_fill_category(Mem_Req* req) {
+  Flag fdip_provenance = mem_req_is_type(req, MRT_FDIPPRFON) || mem_req_is_type(req, MRT_FDIPPRFOFF) ||
+                        mem_req_is_type(req, MRT_FDIPPRFALT);
+  switch (req->type) {
+    case MRT_IFETCH:
+      return (fdip_provenance && req->demand_match_prefetch) ? ICACHE_FILL_CAT_FDIP_DEMAND : ICACHE_FILL_CAT_DEMAND;
+    case MRT_IPRF:
+      return ICACHE_FILL_CAT_IPRF;
+    case MRT_UOCPRF:
+      return ICACHE_FILL_CAT_UOCPRF;
+    case MRT_FDIPPRFON:
+      return ICACHE_FILL_CAT_FDIP_ONPATH;
+    case MRT_FDIPPRFOFF:
+      return ICACHE_FILL_CAT_FDIP_OFFPATH;
+    case MRT_FDIPPRFALT:
+      return ICACHE_FILL_CAT_FDIP_ALT;
+    default:
+      FATAL_ERROR(0, "Unexpected mem req type %s filling the icache\n", Mem_Req_Type_str(req->type));
+  }
+}
+
+static const Stat_Enum icache_insert_stat_for_category[ICACHE_FILL_CAT_NUM] = {
+  ICACHE_INSERT_DEMAND, ICACHE_INSERT_FDIP_DEMAND, ICACHE_INSERT_IPRF,       ICACHE_INSERT_UOCPRF,
+  ICACHE_INSERT_FDIP_ONPATH, ICACHE_INSERT_FDIP_OFFPATH, ICACHE_INSERT_FDIP_ALT,
+};
+static const Stat_Enum icache_evict_stat_for_category[ICACHE_FILL_CAT_NUM] = {
+  ICACHE_EVICT_DEMAND, ICACHE_EVICT_FDIP_DEMAND, ICACHE_EVICT_IPRF,       ICACHE_EVICT_UOCPRF,
+  ICACHE_EVICT_FDIP_ONPATH, ICACHE_EVICT_FDIP_OFFPATH, ICACHE_EVICT_FDIP_ALT,
+};
+
+/* Call exactly once alongside every real `cache_insert(&ic->icache, ...)` (not for force-hit fills,
+   which skip that insert entirely). Mirrors the insert into icache_fill_type so the line's category
+   is known again at its eventual eviction. */
+static void icache_track_fill_type(Addr addr, Mem_Req* req) {
+  Addr repl_line_addr, dummy_addr;
+  Flag repl_line_valid;
+  Icache_Fill_Category* victim_category =
+      (Icache_Fill_Category*)get_next_repl_line(&ic->icache_fill_type, ic->proc_id, addr, &repl_line_addr,
+                                                &repl_line_valid);
+  if (repl_line_valid)
+    STAT_EVENT(ic->proc_id, icache_evict_stat_for_category[*victim_category]);
+
+  Icache_Fill_Category category = icache_fill_category(req);
+  Icache_Fill_Category* slot =
+      (Icache_Fill_Category*)cache_insert(&ic->icache_fill_type, ic->proc_id, addr, &dummy_addr, &repl_line_addr);
+  *slot = category;
+  STAT_EVENT(ic->proc_id, icache_insert_stat_for_category[category]);
+}
+
+/**************************************************************************************/
 /* icache_fill_line: */
 
 Flag icache_fill_line(Mem_Req* req)  // cmp FIXME maybe needed to be optimized
@@ -1103,6 +1167,7 @@ Flag icache_fill_line(Mem_Req* req)  // cmp FIXME maybe needed to be optimized
 
     icache_demote_victim(ic->fetch_addr);
     ic->line = (Inst_Info**)cache_insert(&ic->icache, ic->proc_id, ic->fetch_addr, &ic->line_addr, &repl_line_addr);
+    icache_track_fill_type(ic->fetch_addr, req);
     DEBUG(ic->proc_id, "Got line switch into ic fetch %llx\n", ic->line_addr);
     STAT_EVENT(ic->proc_id, ICACHE_FILL);
 
@@ -1169,38 +1234,52 @@ Flag icache_fill_line(Mem_Req* req)  // cmp FIXME maybe needed to be optimized
       return TRUE;
     }
 
-    icache_demote_victim(req->addr);
-    line = (Inst_Info**)cache_insert(&ic->icache, ic->proc_id, req->addr, &dummy_addr, &repl_line_addr);
+    /* FDIP_L1I_FORCE_HIT_ENABLE: a pure FDIP fill (no demand ever merged onto req, confirmed via
+       demand_match_prefetch rather than req->type -- type only ever promotes prefetch->demand, never
+       back, so this is the one place that distinguishes the two) force-hits the FT it was prefetched
+       for instead of actually occupying a line; demand fetches, and FDIP prefetches a demand merged
+       onto, insert normally below. */
+    Flag fdip_never_demanded = (mem_req_is_type(req, MRT_FDIPPRFON) || mem_req_is_type(req, MRT_FDIPPRFOFF) ||
+                                mem_req_is_type(req, MRT_FDIPPRFALT)) &&
+                               !req->demand_match_prefetch;
+    if (FDIP_L1I_FORCE_HIT_ENABLE && fdip_never_demanded) {
+      STAT_EVENT(ic->proc_id, ICACHE_FORCE_HIT_MARKED);
+      ft_mark_icache_force_hit_if_valid(req->fdip_ft, req->fdip_ft_id);
+    } else {
+      icache_demote_victim(req->addr);
+      line = (Inst_Info**)cache_insert(&ic->icache, ic->proc_id, req->addr, &dummy_addr, &repl_line_addr);
+      icache_track_fill_type(req->addr, req);
 
-    if (WP_COLLECT_STATS) {  // cmp IGNORE
-      line_info =
-          (Icache_Data*)cache_insert(&ic->icache_line_info, ic->proc_id, req->addr, &dummy_addr2, &repl_line_addr2);
-      if (line_info) {
-        STAT_EVENT(ic->proc_id, ICACHE_FILL);
+      if (WP_COLLECT_STATS) {  // cmp IGNORE
+        line_info =
+            (Icache_Data*)cache_insert(&ic->icache_line_info, ic->proc_id, req->addr, &dummy_addr2, &repl_line_addr2);
+        if (line_info) {
+          STAT_EVENT(ic->proc_id, ICACHE_FILL);
 
-        wp_process_icache_evicted(line_info, req, &repl_line_addr2);
-        if (EIP_ENABLE)
-          eip_cache_fill(ic->proc_id, req->addr, repl_line_addr2);
-        line_info->fetched_by_offpath = USE_CONFIRMED_OFF ? req->off_path_confirmed : req->off_path;
-        line_info->offpath_op_addr = req->oldest_op_addr;
-        line_info->offpath_op_unique = req->oldest_op_unique_num;
-        line_info->fetch_cycle = cycle_count;
-        line_info->onpath_use_cycle = req->off_path ? 0 : cycle_count;
-        line_info->read_count[0] = 0;
-        line_info->read_count[1] = 0;
-        line_info->HW_prefetch = req->type == MRT_IPRF;
-        line_info->ghist = req->ghist;
-        if (mem_req_is_type(req, MRT_FDIPPRFON) || mem_req_is_type(req, MRT_FDIPPRFOFF)) {
-          if (req->fdip_pref_off_path == 2)
-            line_info->FDIP_prefetch = FDIP_BOTHPATH;
-          else if (req->fdip_pref_off_path == 1)
-            line_info->FDIP_prefetch = FDIP_OFFPATH;
-          else
-            line_info->FDIP_prefetch = FDIP_ONPATH;
-        } else {
-          line_info->FDIP_prefetch = DEMAND_LOAD;
+          wp_process_icache_evicted(line_info, req, &repl_line_addr2);
+          if (EIP_ENABLE)
+            eip_cache_fill(ic->proc_id, req->addr, repl_line_addr2);
+          line_info->fetched_by_offpath = USE_CONFIRMED_OFF ? req->off_path_confirmed : req->off_path;
+          line_info->offpath_op_addr = req->oldest_op_addr;
+          line_info->offpath_op_unique = req->oldest_op_unique_num;
+          line_info->fetch_cycle = cycle_count;
+          line_info->onpath_use_cycle = req->off_path ? 0 : cycle_count;
+          line_info->read_count[0] = 0;
+          line_info->read_count[1] = 0;
+          line_info->HW_prefetch = req->type == MRT_IPRF;
+          line_info->ghist = req->ghist;
+          if (mem_req_is_type(req, MRT_FDIPPRFON) || mem_req_is_type(req, MRT_FDIPPRFOFF)) {
+            if (req->fdip_pref_off_path == 2)
+              line_info->FDIP_prefetch = FDIP_BOTHPATH;
+            else if (req->fdip_pref_off_path == 1)
+              line_info->FDIP_prefetch = FDIP_OFFPATH;
+            else
+              line_info->FDIP_prefetch = FDIP_ONPATH;
+          } else {
+            line_info->FDIP_prefetch = DEMAND_LOAD;
+          }
+          wp_process_icache_fill(line_info, req);
         }
-        wp_process_icache_fill(line_info, req);
       }
     }
 

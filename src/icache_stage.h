@@ -117,8 +117,26 @@ typedef struct Icache_Stage_struct {
   Ports* ports;           /* read ports per bank; banks interleave cache lines */
   Cache icache_line_info; /* contains info about the icache lines */
   Cache pref_icache;      /* Prefetcher cache storage structure (caches Inst_Info *) */
+  /* Always-on (not WP_COLLECT_STATS-gated) shadow of `icache`: same geometry, same access/insert
+     pattern, so its replacement decisions exactly mirror `icache`'s. Stores an Icache_Fill_Category
+     per line so insertions and evictions can be broken down by what caused them, for diagnosing
+     FDIP_L1I_FORCE_HIT_ENABLE's effect on IPC. */
+  Cache icache_fill_type;
   char rand_wb_state[31]; /* State of random number generator for random writeback */
 } Icache_Stage;
+
+/* What caused a line to be inserted into the icache -- tracked in icache_fill_type alongside
+   icache itself so evictions can later be attributed to the right category. */
+typedef enum Icache_Fill_Category_enum {
+  ICACHE_FILL_CAT_DEMAND,       /* plain demand (IFETCH) that was never FDIP-prefetched */
+  ICACHE_FILL_CAT_FDIP_DEMAND,  /* IFETCH whose line was FDIP-prefetched and later demand-merged */
+  ICACHE_FILL_CAT_IPRF,
+  ICACHE_FILL_CAT_UOCPRF,
+  ICACHE_FILL_CAT_FDIP_ONPATH,
+  ICACHE_FILL_CAT_FDIP_OFFPATH,
+  ICACHE_FILL_CAT_FDIP_ALT,
+  ICACHE_FILL_CAT_NUM
+} Icache_Fill_Category;
 
 typedef struct Icache_Data_struct {
   Flag fetched_by_offpath;   /* fetched by an off_path op? */

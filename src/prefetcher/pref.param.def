@@ -169,6 +169,11 @@ DEF_PARAM(fdip_adjustable_ftq_cyc, FDIP_ADJUSTABLE_FTQ_CYC, uns, uns, 100000, )
 DEF_PARAM(utility_ratio_threshold, UTILITY_RATIO_THRESHOLD, float, float, 0.58, )
 DEF_PARAM(timeliness_ratio_threshold, TIMELINESS_RATIO_THRESHOLD, float, float, 0.82, )
 DEF_PARAM(fdip_pref_no_latency, FDIP_PREF_NO_LATENCY, Flag, Flag, FALSE, )
+/* A line FDIP-prefetched into the L1I is never actually inserted unless a demand later merges
+   onto its mem_req; until then, the FT it was prefetched for is force-hit when it reaches the
+   icache lookup instead. Demand fetches, and FDIP prefetches a demand merged onto, insert
+   normally. */
+DEF_PARAM(fdip_l1i_force_hit_enable, FDIP_L1I_FORCE_HIT_ENABLE, Flag, Flag, FALSE, )
 DEF_PARAM(udp_useful_threshold, UDP_USEFUL_THRESHOLD, int, int, 0, )
 DEF_PARAM(udp_weight_useful, UDP_WEIGHT_USEFUL, uns, uns, 4, )
 DEF_PARAM(udp_weight_unuseful, UDP_WEIGHT_UNUSEFUL, uns, uns, 1, )

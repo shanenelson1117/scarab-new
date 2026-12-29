@@ -65,6 +65,11 @@ Op* ft_fetch_op(FT* ft);
 FT_Info ft_get_ft_info(FT* ft);
 bool ft_recovery_addr_is_consecutive(FT* ft, Addr next_start);
 void assert_ft_after_recovery(uns8 proc_id, Op* op, Addr recovery_fetch_addr);
+bool ft_consume_icache_force_hit(FT* ft);
+/* FDIP_L1I_FORCE_HIT_ENABLE: sets the force-hit bit on `ft`, but only if `ft_id` still matches its
+   live FT_id -- guards against `ft` having been recycled to an unrelated FT (via the pool free list)
+   between when a caller captured the pointer and when it calls this. */
+void ft_mark_icache_force_hit_if_valid(FT* ft, uint64_t ft_id);
 void ft_free_op(Op* op);
 
 #ifdef __cplusplus
@@ -139,6 +144,18 @@ struct FT {
   bool get_is_prebuilt() const { return is_prebuilt; }
   uns get_bp_id() const { return bp_id; }
 
+  /* FDIP_L1I_FORCE_HIT_ENABLE: set when an FDIP prefetch for this FT's line completes with
+     no demand ever merged onto it (icache_fill_line skips the real L1I insert in that case).
+     consume_icache_force_hit() is checked once, when this FT reaches the front of the FTQ and
+     would otherwise be looked up in the icache -- a set bit means treat it as a hit without
+     ever touching the real cache. */
+  void set_icache_force_hit() { icache_force_hit = true; }
+  bool consume_icache_force_hit() {
+    bool was_set = icache_force_hit;
+    icache_force_hit = false;
+    return was_set;
+  }
+
   std::set<Addr> get_pcs();
 
   FT_Ended_By get_end_reason() const;
@@ -150,6 +167,7 @@ struct FT {
   uint64_t op_pos = 0;
   FT_Info ft_info = {};
   bool is_prebuilt = false;
+  bool icache_force_hit = false;
   std::vector<Op*> ops = {};
   Dynamic_Inst* building_dyn_inst = nullptr;  // macro instance currently being grouped in add_op
   FT* pool_next = nullptr;                    // pool free-list link (valid only while recycled)

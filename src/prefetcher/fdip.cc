@@ -986,6 +986,9 @@ void FDIP::update() {
           req.demand_icache_emitted_cycle = 0;
           req.fdip_emitted_cycle = cycle_count;
           req.ghist = g_bp_data->global_hist;
+          req.demand_match_prefetch = FALSE;
+          req.fdip_ft = op->parent_FT;
+          req.fdip_ft_id = op->parent_FT ? op->parent_FT->get_ft_info().dynamic_info.FT_id : 0;
           if (icache_fill_line(&req)) {
             STAT_EVENT(proc_id, FDIP_NEW_PREFETCHES_ONPATH0 + FDIP_PREF_STAT_COUNT * bp_id + op->off_path);
             if (FDIP_BLOOM_FILTER)
@@ -1003,6 +1006,19 @@ void FDIP::update() {
             per_cyc_ipref++;
             if (!bp_id && FDIP_BLOOM_FILTER)  // TODO: still update for the secondary?
               udp->bloom_inc_new_prefs();
+            /* FDIP_L1I_FORCE_HIT_ENABLE: new_mem_req doesn't hand back the Mem_Req* it just
+               created, and op was passed as NULL above (icache requests don't track an op list),
+               so the only way to reach it is to look it up again -- safe here specifically because
+               SUCCESS_NEW guarantees this call just created the sole entry for (line_addr, mem_type). */
+            if (FDIP_L1I_FORCE_HIT_ENABLE) {
+              Flag demand_hit_prefetch_dummy;
+              Mem_Req* new_req = mshr_search(mem_core_file(proc_id, mem_type), proc_id, line_addr, mem_type,
+                                             ICACHE_LINE_SIZE, &demand_hit_prefetch_dummy);
+              if (new_req) {
+                new_req->fdip_ft = op->parent_FT;
+                new_req->fdip_ft_id = op->parent_FT ? op->parent_FT->get_ft_info().dynamic_info.FT_id : 0;
+              }
+            }
           } else if (success == Mshr_Req_Result::SUCCESS_MERGED) {
             STAT_EVENT(proc_id, FDIP_PREF_MSHR_PROBE_HIT_ONPATH0 + FDIP_PREF_STAT_COUNT * bp_id + op->off_path);
             DEBUG(proc_id, "[FDIP%u] Success to merge a prefetch for %llx\n", bp_id, line_addr);
