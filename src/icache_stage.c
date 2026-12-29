@@ -1072,7 +1072,7 @@ static inline void icache_demote_victim(Addr fill_addr) {
 
 /**************************************************************************************/
 /* icache_fill_category: classifies a fill by the request's provenance -- computed for every real
-   insert so ICACHE_INSERT_*/ICACHE_EVICT_* stats show what FDIP_L1I_FORCE_HIT_ENABLE changes. */
+   insert so the ICACHE_INSERT_ and ICACHE_EVICT_ stats show what FDIP_L1I_FORCE_HIT_ENABLE changes. */
 
 static Icache_Fill_Category icache_fill_category(Mem_Req* req) {
   Flag fdip_provenance = mem_req_is_type(req, MRT_FDIPPRFON) || mem_req_is_type(req, MRT_FDIPPRFOFF) ||
@@ -1245,6 +1245,13 @@ Flag icache_fill_line(Mem_Req* req)  // cmp FIXME maybe needed to be optimized
     if (FDIP_L1I_FORCE_HIT_ENABLE && fdip_never_demanded) {
       STAT_EVENT(ic->proc_id, ICACHE_FORCE_HIT_MARKED);
       ft_mark_icache_force_hit_if_valid(req->fdip_ft, req->fdip_ft_id);
+      /* This prefetch completes without ever occupying a real icache line (that's the point of
+         force-hit), so without telling FDIP's own bookkeeping the line would read as "prefetched,
+         never evicted" forever. A later genuine re-fetch miss on this address (by a different FT,
+         not holding the force-hit bit) would then have get_miss_reason() report an in-flight MSHR
+         hit instead of a real miss, tripping the imiss_reason assert in log_stats_mshr_hit. */
+      if (FDIP_ENABLE)
+        evict_prefetched_cls(req->addr, TRUE);
     } else {
       icache_demote_victim(req->addr);
       line = (Inst_Info**)cache_insert(&ic->icache, ic->proc_id, req->addr, &dummy_addr, &repl_line_addr);
