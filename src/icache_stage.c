@@ -509,15 +509,32 @@ FT_Arbitration_Result ft_arbitration() {
     // look up icache if uop miss (inlcuding when uop cache disabled) or if requested
     if (!ft_in_uop_cache || ALWAYS_LOOKUP_ICACHE) {
       /* FDIP_L1I_FORCE_HIT_ENABLE: this FT's line was FDIP-prefetched and never actually inserted
-         (icache_fill_line skipped it since no demand ever merged onto the prefetch) -- treat it as a
-         hit without touching the real cache, exactly once, instead of looking it up for real. */
+         (icache_fill_line skipped it since no demand ever merged onto the prefetch). A timely
+         prefetch means the icache is bypassed entirely this cycle: no lookup, no port/bank access,
+         and this does not count as an icache hit or miss -- no icache access happened at all, so it
+         must not feed ICACHE_HIT/ICACHE_MISS or retrain other prefetchers via a fake "hit". */
       if (FDIP_L1I_FORCE_HIT_ENABLE && ft_consume_icache_force_hit(ft)) {
-        ic->line = (Inst_Info**)INIT_CACHE_DATA_VALUE;
         ic->line_addr = ic->fetch_addr & ~(Addr)(ICACHE_LINE_SIZE - 1);
         STAT_EVENT(ic->proc_id, ICACHE_FORCE_HIT);
-      } else {
-        ic->line = lookup_icache();
+
+        if (ft_in_uop_cache) {
+          if (!ic->off_path)
+            STAT_EVENT(ic->proc_id, FT_UOP_CACHE_HIT_ON_PATH);
+          else
+            STAT_EVENT(ic->proc_id, FT_UOP_CACHE_HIT_OFF_PATH);
+          ft_op_buffer_fill_from_ft(ic, ft);
+          return FT_HIT_UOP_CACHE;
+        } else {
+          if (!ic->off_path)
+            STAT_EVENT(ic->proc_id, FT_UOP_CACHE_MISS_ICACHE_HIT_ON_PATH);
+          else
+            STAT_EVENT(ic->proc_id, FT_UOP_CACHE_MISS_ICACHE_HIT_OFF_PATH);
+          ft_op_buffer_fill_from_ft(ic, ft);
+          return FT_HIT_ICACHE;
+        }
       }
+
+      ic->line = lookup_icache();
       ic->lookups_per_cycle_count++;
       ASSERT(ic->proc_id, ic->lookups_per_cycle_count <= ICACHE_READ_PORTS);
       /* Demand looks up first each cycle, and no more often than a bank has ports. */
