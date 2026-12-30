@@ -514,6 +514,10 @@ FT_Arbitration_Result ft_arbitration() {
          and this does not count as an icache hit or miss -- no icache access happened at all, so it
          must not feed ICACHE_HIT/ICACHE_MISS or retrain other prefetchers via a fake "hit". */
       if (FDIP_L1I_FORCE_HIT_ENABLE && ft_consume_icache_force_hit(ft)) {
+        /* icache_serve_ops() asserts ic->line is set once ICACHE_SERVING is reached; this is a
+           sentinel marking "line present", not a real pointer into the array (no cache_access()
+           ever ran for it). */
+        ic->line = (Inst_Info**)INIT_CACHE_DATA_VALUE;
         ic->line_addr = ic->fetch_addr & ~(Addr)(ICACHE_LINE_SIZE - 1);
         STAT_EVENT(ic->proc_id, ICACHE_FORCE_HIT);
 
