@@ -72,7 +72,7 @@ class FDIP_Stat {
         cur_line_delay(0),
         ftq_occupancy_ops(0),
         ftq_occupancy_blocks(0) {}
-  void inc_prefetched_cls(Addr line_addr, Flag on_path, uns success);
+  void inc_prefetched_cls(Addr line_addr, Flag on_path, uns success, uint64_t ft_seq);
   void not_prefetch(Addr line_addr);
   void print_cl_info(Icache_Stage* ic_ref);
   void inc_cnt_useful(Addr line_addr, Flag pref_miss);
@@ -82,6 +82,10 @@ class FDIP_Stat {
   void probe_prefetched_cls(Addr line_addr);
   void inc_icache_hit(Addr line_addr);
   void inc_cnt_unuseful(Addr line_addr);
+  void record_access(Addr line_addr, Flag on_path, uns kind);
+  void add_force_hit_waiter(Addr line_addr, FT* ft);
+  void mark_force_hit_waiters(Addr line_addr);
+  void clear_force_hit_waiters(Addr line_addr);
 
  private:
   uns proc_id;
@@ -131,6 +135,18 @@ class FDIP_Stat {
   // <CL address, cyc_access_by_fdip, conf_on/off-path, cyc_evicted_from_l1_by_demand_load, cyc_evicted_from_l1_by_FDIP>
   // - prefetched and access time information for timeliness analysis
   unordered_map<Addr, pair<pair<Counter, Flag>, pair<Counter, Counter>>> prefetched_cls_info;
+  // <CL address, ft_seq_num at the most recent genuine FDIP miss (mem_pref_probe found it not
+  // resident, mshr request succeeded)> - for FDIP_REPREFETCH_FT_GAP_* re-prefetch distance stats
+  unordered_map<Addr, uint64_t> last_fdip_miss_ft_seq;
+  // <CL address, most recent access kind (FDIP_Access_Kind) to it> - for
+  // FDIP_ACCESS_SEQ_* access-kind transition frequency stats
+  unordered_map<Addr, uns8> last_access_kind;
+  // <CL address, list of (FT*, FT_id) with an outstanding FDIP_L1I_FORCE_HIT_ENABLE prefetch of
+  // this line> - first entry is whichever FDIP prefetch created the MSHR entry, later entries are
+  // FDIP prefetches (from other FTs) that merged onto it. Consumed and erased whenever the
+  // underlying request completes, so every FT gets force-hit-marked, not just the one that
+  // created the entry.
+  unordered_map<Addr, vector<pair<FT*, uint64_t>>> force_hit_waiters;
   // Per-cache-line usefulness history emitted by print_cl_info(). The vectors
   // are populated only when FDIP_PRINT_CL_INFO is enabled.
   unordered_map<Addr, vector<uns8>> usefulness_history;
@@ -202,6 +218,10 @@ class FDIP {
   void inc_cnt_useful_signed(Addr line_addr) { fdip_stat->inc_cnt_useful_signed(line_addr); }
   void dec_cnt_useful_signed(Addr line_addr) { fdip_stat->dec_cnt_useful_signed(line_addr); }
   void inc_icache_miss(Addr line_addr) { fdip_stat->inc_icache_miss(line_addr); }
+  void record_access(Addr line_addr, Flag on_path, uns kind) { fdip_stat->record_access(line_addr, on_path, kind); }
+  void add_force_hit_waiter(Addr line_addr, FT* ft) { fdip_stat->add_force_hit_waiter(line_addr, ft); }
+  void mark_force_hit_waiters(Addr line_addr) { fdip_stat->mark_force_hit_waiters(line_addr); }
+  void clear_force_hit_waiters(Addr line_addr) { fdip_stat->clear_force_hit_waiters(line_addr); }
   void evict_prefetched_cls(Addr line_addr, Flag by_fdip);
   uns get_miss_reason(Addr line_addr);
   uns get_last_miss_reason();
@@ -367,6 +387,27 @@ void inc_icache_miss(Addr line_addr) {
     return;
   ASSERT(0, g_fdip->get_bp_id() == 0);
   g_fdip->inc_icache_miss(line_addr);
+}
+
+void fdip_record_access(Addr line_addr, Flag on_path, FDIP_Access_Kind kind) {
+  if (!FDIP_ENABLE)
+    return;
+  ASSERT(0, g_fdip->get_bp_id() == 0);
+  g_fdip->record_access(line_addr, on_path, kind);
+}
+
+void fdip_mark_force_hit_waiters(Addr line_addr) {
+  if (!FDIP_ENABLE)
+    return;
+  ASSERT(0, g_fdip->get_bp_id() == 0);
+  g_fdip->mark_force_hit_waiters(line_addr);
+}
+
+void fdip_clear_force_hit_waiters(Addr line_addr) {
+  if (!FDIP_ENABLE)
+    return;
+  ASSERT(0, g_fdip->get_bp_id() == 0);
+  g_fdip->clear_force_hit_waiters(line_addr);
 }
 
 void inc_off_fetched_cls(Addr line_addr) {
@@ -742,7 +783,26 @@ void FDIP_Stat::inc_icache_miss(Addr line_addr) {
   }
 }
 
-void FDIP_Stat::inc_prefetched_cls(Addr line_addr, Flag on_path, uns success) {
+/* Buckets a gap (in ft_seq_num units) into one of 14 power-of-two ranges: {0,1}, {2,3}, {4,7},
+   ... {4096,8191}, {8192,+inf}. Used by FDIP_REPREFETCH_FT_GAP_* stats. */
+static inline uns fdip_reprefetch_gap_bucket(uint64_t gap) {
+  if (gap <= 1)
+    return 0;
+  uns bucket = LOG2_64(gap);  // gap >= 2, so bucket >= 1
+  return bucket > 13 ? 13 : bucket;
+}
+
+void FDIP_Stat::inc_prefetched_cls(Addr line_addr, Flag on_path, uns success, uint64_t ft_seq) {
+  auto gap_iter = last_fdip_miss_ft_seq.find(line_addr);
+  if (gap_iter != last_fdip_miss_ft_seq.end()) {
+    uint64_t gap = ft_seq - gap_iter->second;
+    uns bucket = fdip_reprefetch_gap_bucket(gap);
+    STAT_EVENT(proc_id, (on_path ? FDIP_REPREFETCH_FT_GAP_ONPATH_0_1 : FDIP_REPREFETCH_FT_GAP_OFFPATH_0_1) + bucket);
+    gap_iter->second = ft_seq;
+  } else {
+    last_fdip_miss_ft_seq.emplace(line_addr, ft_seq);
+  }
+
   auto cl_iter = prefetched_cls.find(line_addr);
   if (cl_iter == prefetched_cls.end()) {
     prefetched_cls.insert(pair<Addr, Counter>(line_addr, 1));
@@ -789,6 +849,37 @@ void FDIP_Stat::inc_prefetched_cls(Addr line_addr, Flag on_path, uns success) {
   } else {
     cacheline_events[line_addr] |= CACHELINE_EVENT_PREFETCHED;
   }
+}
+
+void FDIP_Stat::record_access(Addr line_addr, Flag on_path, uns kind) {
+  auto it = last_access_kind.find(line_addr);
+  if (it != last_access_kind.end()) {
+    uns idx = it->second * 3 + kind;  // prev_kind*3 + cur_kind, 0..8
+    STAT_EVENT(proc_id, (on_path ? FDIP_ACCESS_SEQ_ONPATH_DEMAND_MISS_TO_DEMAND_MISS
+                                  : FDIP_ACCESS_SEQ_OFFPATH_DEMAND_MISS_TO_DEMAND_MISS) +
+                             idx);
+    it->second = kind;
+  } else {
+    last_access_kind.emplace(line_addr, kind);
+  }
+}
+
+void FDIP_Stat::add_force_hit_waiter(Addr line_addr, FT* ft) {
+  uint64_t ft_id = ft ? ft->get_ft_info().dynamic_info.FT_id : 0;
+  force_hit_waiters[line_addr].emplace_back(ft, ft_id);
+}
+
+void FDIP_Stat::mark_force_hit_waiters(Addr line_addr) {
+  auto it = force_hit_waiters.find(line_addr);
+  if (it == force_hit_waiters.end())
+    return;
+  for (auto& waiter : it->second)
+    ft_mark_icache_force_hit_if_valid(waiter.first, waiter.second);
+  force_hit_waiters.erase(it);
+}
+
+void FDIP_Stat::clear_force_hit_waiters(Addr line_addr) {
+  force_hit_waiters.erase(line_addr);
 }
 
 void FDIP_Stat::dec_cnt_useful_signed(Addr line_addr) {
@@ -987,8 +1078,8 @@ void FDIP::update() {
           req.fdip_emitted_cycle = cycle_count;
           req.ghist = g_bp_data->global_hist;
           req.demand_match_prefetch = FALSE;
-          req.fdip_ft = op->parent_FT;
-          req.fdip_ft_id = op->parent_FT ? op->parent_FT->get_ft_info().dynamic_info.FT_id : 0;
+          if (FDIP_L1I_FORCE_HIT_ENABLE)
+            fdip_stat->add_force_hit_waiter(line_addr, op->parent_FT);
           if (icache_fill_line(&req)) {
             STAT_EVENT(proc_id, FDIP_NEW_PREFETCHES_ONPATH0 + FDIP_PREF_STAT_COUNT * bp_id + op->off_path);
             if (FDIP_BLOOM_FILTER)
@@ -1006,22 +1097,17 @@ void FDIP::update() {
             per_cyc_ipref++;
             if (!bp_id && FDIP_BLOOM_FILTER)  // TODO: still update for the secondary?
               udp->bloom_inc_new_prefs();
-            /* FDIP_L1I_FORCE_HIT_ENABLE: new_mem_req doesn't hand back the Mem_Req* it just
-               created, and op was passed as NULL above (icache requests don't track an op list),
-               so the only way to reach it is to look it up again -- safe here specifically because
-               SUCCESS_NEW guarantees this call just created the sole entry for (line_addr, mem_type). */
-            if (FDIP_L1I_FORCE_HIT_ENABLE) {
-              Flag demand_hit_prefetch_dummy;
-              Mem_Req* new_req = mshr_search(mem_core_file(proc_id, mem_type), proc_id, line_addr, mem_type,
-                                             ICACHE_LINE_SIZE, &demand_hit_prefetch_dummy);
-              if (new_req) {
-                new_req->fdip_ft = op->parent_FT;
-                new_req->fdip_ft_id = op->parent_FT ? op->parent_FT->get_ft_info().dynamic_info.FT_id : 0;
-              }
-            }
+            /* FDIP_L1I_FORCE_HIT_ENABLE: record this FT as waiting on line_addr's prefetch so it gets
+               force-hit-marked on completion, same as a SUCCESS_MERGED FT below -- a later FDIP
+               prefetch to the same line, from a different FT, merging onto this one before it
+               completes must not drop its FT's mark. */
+            if (FDIP_L1I_FORCE_HIT_ENABLE)
+              fdip_stat->add_force_hit_waiter(line_addr, op->parent_FT);
           } else if (success == Mshr_Req_Result::SUCCESS_MERGED) {
             STAT_EVENT(proc_id, FDIP_PREF_MSHR_PROBE_HIT_ONPATH0 + FDIP_PREF_STAT_COUNT * bp_id + op->off_path);
             DEBUG(proc_id, "[FDIP%u] Success to merge a prefetch for %llx\n", bp_id, line_addr);
+            if (FDIP_L1I_FORCE_HIT_ENABLE)
+              fdip_stat->add_force_hit_waiter(line_addr, op->parent_FT);
           } else if (success == Mshr_Req_Result::FAILED) {
             // The target mshr is full; the request buffer cannot run dry.
             STAT_EVENT(proc_id, FDIP_PREF_FAILED_QUEUE_FULL);
@@ -1099,7 +1185,7 @@ void FDIP::inc_prefetched_cls(Addr line_addr, uns success, Flag conf_off_path) {
   if (!CONFIDENCE_ENABLE && !cur_op->off_path)
     on_path = TRUE;
 
-  fdip_stat->inc_prefetched_cls(line_addr, on_path, success);
+  fdip_stat->inc_prefetched_cls(line_addr, on_path, success, ic_ref->ft_seq_num);
 }
 
 void FDIP::inc_off_fetched_cls(Addr line_addr) {

@@ -31,6 +31,12 @@
 
 #include "icache_stage.h"
 
+typedef enum FDIP_Access_Kind_enum {
+  FDIP_ACCESS_DEMAND_MISS,
+  FDIP_ACCESS_FDIPABLE,
+  FDIP_ACCESS_HIT,
+} FDIP_Access_Kind;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -50,6 +56,13 @@ void inc_cnt_useful_signed(Addr line_addr);
 void dec_cnt_useful_signed(Addr line_addr);
 void inc_icache_miss(Addr line_addr);
 void inc_icache_hit(Addr line_addr);
+void fdip_record_access(Addr line_addr, Flag on_path, FDIP_Access_Kind kind);
+/* FDIP_L1I_FORCE_HIT_ENABLE: mark every FT waiting on an outstanding FDIP prefetch of line_addr as
+   force-hit (the request completed with no demand ever merged onto it), then forget them. */
+void fdip_mark_force_hit_waiters(Addr line_addr);
+/* FDIP_L1I_FORCE_HIT_ENABLE: forget any FTs waiting on line_addr's FDIP prefetch without marking
+   them -- used when a demand merged onto the request, since those FTs will see a real hit instead. */
+void fdip_clear_force_hit_waiters(Addr line_addr);
 void inc_off_fetched_cls(Addr line_addr);
 void add_evict_seq(Addr line_addr);
 void evict_prefetched_cls(Addr line_addr, Flag by_fdip);

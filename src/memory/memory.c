@@ -2474,8 +2474,6 @@ static void mem_init_new_req(Mem_Req* new_req, Mem_Req_Type type, uns8 proc_id, 
   new_req->unique_num = unique_num;  // this is for icache requests for now
   new_req->onpath_match_offpath = FALSE;
   new_req->demand_match_prefetch = FALSE;
-  new_req->fdip_ft = NULL;
-  new_req->fdip_ft_id = 0;
   new_req->dirty_l0 = op && op->uop->mem_type == MEM_ST && !op->off_path;
   new_req->wb_used_onpath = FALSE;
   new_req->mem_seq_num = 0;

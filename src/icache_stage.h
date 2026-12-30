@@ -113,6 +113,11 @@ typedef struct Icache_Stage_struct {
 
   Counter rdy_cycle; /* cycle that the henry icache will return data (only used in henry model) */
 
+  /* Monotonically increasing count of FTs actually processed by ft_arbitration() (i.e. calls
+     where decoupled_fe_pop_ft() returned non-NULL). Used as a fetch-stream-progress clock for
+     FDIP re-prefetch distance accounting -- see FDIP_REPREFETCH_FT_GAP_* stats. */
+  uns64 ft_seq_num;
+
   Cache icache;           /* the cache storage structure (caches Inst_Info *) */
   Ports* ports;           /* read ports per bank; banks interleave cache lines */
   Cache icache_line_info; /* contains info about the icache lines */

@@ -436,6 +436,7 @@ void icache_hit_events() {
 
   prefetcher_update_on_icache_access(/*icache_hit*/ TRUE);
   log_stats_ic_hit();
+  fdip_record_access(ic->line_addr, !ic->off_path, FDIP_ACCESS_HIT);
 }
 
 void icache_miss_events() {
@@ -444,6 +445,7 @@ void icache_miss_events() {
   prefetcher_update_on_icache_access(/*icache_hit*/ FALSE);
   log_stats_ic_miss();
   log_stats_mshr_hit(ic->line_addr);
+  fdip_record_access(ic->line_addr, !ic->off_path, FDIP_ACCESS_DEMAND_MISS);
 }
 
 Flag mem_req_on_icache_miss() {
@@ -498,6 +500,7 @@ FT_Arbitration_Result ft_arbitration() {
   if (!ft) {
     return FT_UNAVAILABLE;
   } else {
+    ic->ft_seq_num++;
     FT_Info ft_info = ft_get_ft_info(ft);
     // set the current fetch address
     ic->fetch_addr = ft_info.static_info.start;
@@ -1263,9 +1266,17 @@ Flag icache_fill_line(Mem_Req* req)  // cmp FIXME maybe needed to be optimized
     Flag fdip_never_demanded = (mem_req_is_type(req, MRT_FDIPPRFON) || mem_req_is_type(req, MRT_FDIPPRFOFF) ||
                                 mem_req_is_type(req, MRT_FDIPPRFALT)) &&
                                !req->demand_match_prefetch;
+    if (fdip_never_demanded)
+      fdip_record_access(req->addr, !req->off_path, FDIP_ACCESS_FDIPABLE);
     if (FDIP_L1I_FORCE_HIT_ENABLE && fdip_never_demanded) {
       STAT_EVENT(ic->proc_id, ICACHE_FORCE_HIT_MARKED);
-      ft_mark_icache_force_hit_if_valid(req->fdip_ft, req->fdip_ft_id);
+      /* Marks every FT that had an FDIP prefetch of this line outstanding when this request's MSHR
+         entry completed -- not just the FT that created the entry. A second FDIP prefetch to the
+         same line from a different FT, issued while the first was still in flight, merges onto this
+         same request (SUCCESS_MERGED) rather than creating its own; without tracking every such FT,
+         only the first would ever get marked and the rest would take a real miss later despite FDIP
+         having delivered the line on their behalf too. */
+      fdip_mark_force_hit_waiters(req->addr);
       /* This prefetch completes without ever occupying a real icache line (that's the point of
          force-hit), so without telling FDIP's own bookkeeping the line would read as "prefetched,
          never evicted" forever. A later genuine re-fetch miss on this address (by a different FT,
@@ -1274,6 +1285,11 @@ Flag icache_fill_line(Mem_Req* req)  // cmp FIXME maybe needed to be optimized
       if (FDIP_ENABLE)
         evict_prefetched_cls(req->addr, TRUE);
     } else {
+      /* A demand merged onto this request (or force-hit is disabled): any FTs that had an FDIP
+         prefetch of this line outstanding get a real hit below instead of a force-hit mark, so
+         forget them rather than leaving them to be (incorrectly) marked by some unrelated later
+         completion that happens to reuse this address. */
+      fdip_clear_force_hit_waiters(req->addr);
       icache_demote_victim(req->addr);
       line = (Inst_Info**)cache_insert(&ic->icache, ic->proc_id, req->addr, &dummy_addr, &repl_line_addr);
       icache_track_fill_type(req->addr, req);
